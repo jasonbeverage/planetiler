@@ -354,6 +354,17 @@ public class FeatureCollector implements Iterable<FeatureCollector.Feature> {
   private record Omit(Range<Double> range) implements OverrideCommand {}
   private record Attr(Range<Double> range, String key, Object value) implements OverrideCommand {}
 
+  public enum TileGeometryMode {
+    /** Default mode that clips/slices lines and polygons into each intersecting tile. */
+    CLIP,
+    /**
+     * Emit the full (unclipped) geometry into only the tile containing the geometry centroid.
+     * <p>
+     * Intended for advanced use-cases where tile edge consistency is intentionally traded for deduplication.
+     */
+    CENTROID_TILE_UNCLIPPED
+  }
+
   public interface WithZoomRange<T extends WithZoomRange<T>> {
 
     /**
@@ -554,6 +565,7 @@ public class FeatureCollector implements Iterable<FeatureCollector.Feature> {
 
     private String numPointsAttr = null;
     private List<OverrideCommand> partialOverrides = null;
+    private TileGeometryMode tileGeometryMode = TileGeometryMode.CLIP;
 
     private Feature(String layer, Geometry geom, long id) {
       this.layer = layer;
@@ -1069,6 +1081,21 @@ public class FeatureCollector implements Iterable<FeatureCollector.Feature> {
      */
     public Feature setNumPointsAttr(String numPointsAttr) {
       this.numPointsAttr = numPointsAttr;
+      return this;
+    }
+
+    /** Returns how line/polygon geometry should be assigned to output tiles. */
+    public TileGeometryMode getTileGeometryMode() {
+      return tileGeometryMode;
+    }
+
+    /**
+     * Sets how line/polygon geometry should be assigned to output tiles.
+     * <p>
+     * Point features ignore this setting.
+     */
+    public Feature setTileGeometryMode(TileGeometryMode mode) {
+      this.tileGeometryMode = mode == null ? TileGeometryMode.CLIP : mode;
       return this;
     }
 

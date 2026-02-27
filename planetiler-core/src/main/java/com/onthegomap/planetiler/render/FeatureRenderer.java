@@ -1,6 +1,7 @@
 package com.onthegomap.planetiler.render;
 
 import com.onthegomap.planetiler.FeatureCollector;
+import com.onthegomap.planetiler.FeatureCollector.TileGeometryMode;
 import com.onthegomap.planetiler.VectorTile;
 import com.onthegomap.planetiler.config.PlanetilerConfig;
 import com.onthegomap.planetiler.geo.GeoUtils;
@@ -196,6 +197,14 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
 
   private void renderLineOrPolygon(int zoom, Map<String, Object> attrs, FeatureCollector.Feature feature,
     Geometry geom) {
+    TileExtents.ForZoom extents = config.bounds().tileExtents().getForZoom(zoom);
+    if (feature.getTileGeometryMode() == TileGeometryMode.CENTROID_TILE_UNCLIPPED) {
+      int emitted = emitGeometryInCentroidTile(zoom, feature, geom, attrs, extents);
+      stats.emittedFeatures(zoom, feature.getLayer(), emitted);
+      stats.processedElement((geom instanceof Polygonal) ? "polygon" : "line", feature.getLayer(), zoom);
+      return;
+    }
+
     boolean finished = false;
     boolean area = geom instanceof Polygonal;
     double minSize = feature.getMinPixelSizeAtZoom(zoom) / 256d;
@@ -204,7 +213,6 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
       // treat minPixelSize as the edge of a square that defines minimum area for features
       minSize *= minSize;
     }
-    TileExtents.ForZoom extents = config.bounds().tileExtents().getForZoom(zoom);
     TiledGeometry sliced = null;
     List<List<CoordinateSequence>> groups = GeometryCoordinateSequences.extractGroups(geom, minSize);
     try {
@@ -231,6 +239,54 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
     }
 
     stats.processedElement(area ? "polygon" : "line", feature.getLayer(), zoom);
+  }
+
+  private int emitGeometryInCentroidTile(int zoom, FeatureCollector.Feature feature, Geometry geom,
+    Map<String, Object> attrs, TileExtents.ForZoom extents) {
+    if (geom == null || geom.isEmpty()) {
+      return 0;
+    }
+    Point centroid = geom.getCentroid();
+    if (centroid == null || centroid.isEmpty()) {
+      return 0;
+    }
+
+    int tilesAtZoom = 1 << zoom;
+    int rawTileX = (int) Math.floor(centroid.getX());
+    int tileY = (int) Math.floor(centroid.getY());
+    int tileX = wrapTileX(rawTileX, tilesAtZoom);
+    if (!extents.test(tileX, tileY)) {
+      return 0;
+    }
+
+    Geometry tileGeom = new AffineTransformation(
+      256, 0, -256d * rawTileX,
+      0, 256, -256d * tileY
+    ).transform(geom);
+    int scale = 0;
+    if (feature.isPolygon()) {
+      try {
+        tileGeom = GeoUtils.snapAndFixPolygon(tileGeom, stats, "render");
+        tileGeom = tileGeom.reverse();
+      } catch (GeometryException e) {
+        e.log(stats, "write_tile_features", "Error writing tile " + TileCoord.ofXYZ(tileX, tileY, zoom) + " feature " + feature);
+        return 0;
+      }
+    } else {
+      scale = Math.max(config.maxzoom(), 14) - zoom;
+      scale = Math.min(31 - 14, scale);
+    }
+
+    if (tileGeom == null || tileGeom.isEmpty()) {
+      return 0;
+    }
+    encodeAndEmitFeature(feature, feature.getId(), attrs, TileCoord.ofXYZ(tileX, tileY, zoom), tileGeom, null, scale);
+    return 1;
+  }
+
+  private static int wrapTileX(int x, int maxTilesAtZoom) {
+    int wrapped = x % maxTilesAtZoom;
+    return wrapped < 0 ? wrapped + maxTilesAtZoom : wrapped;
   }
 
   private void writeTileFeatures(int zoom, long id, FeatureCollector.Feature feature, TiledGeometry sliced,
